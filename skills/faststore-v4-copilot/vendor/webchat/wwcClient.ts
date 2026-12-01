@@ -291,8 +291,12 @@ export class WwcClient {
     return this.send({ type: 'set_custom_field', data: { key, value } });
   }
 
+  isOpen(): boolean {
+    return this.ws?.readyState === WebSocket.OPEN;
+  }
+
   private send(payload: unknown): boolean {
-    if (this.ws?.readyState !== WebSocket.OPEN) return false;
+    if (!this.isOpen()) return false;
     this.ws.send(JSON.stringify(payload));
     return true;
   }

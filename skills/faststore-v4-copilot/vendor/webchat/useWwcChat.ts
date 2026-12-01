@@ -33,6 +33,25 @@ function attachmentFailure(name: string | undefined, detail: string): string {
   return who ? `${who}: ${detail}` : detail;
 }
 
+/** Gives a reconnect a chance to finish before the next file is dropped. */
+function waitForOpenSocket(clientRef: { current: WwcClient | null }): Promise<boolean> {
+  const started = Date.now();
+  return new Promise((resolve) => {
+    const tick = () => {
+      if (clientRef.current?.isOpen()) {
+        resolve(true);
+        return;
+      }
+      if (Date.now() - started >= 15_000) {
+        resolve(false);
+        return;
+      }
+      window.setTimeout(tick, 200);
+    };
+    tick();
+  });
+}
+
 export function useWwcChat({ from, channelUuid, socketUrl, flowsOrigin, collectVtexFields, vtexAccount }: UseWwcChatOptions) {
   const [thread, setThread] = useState<ChatMessage[]>([]);
   const [streaming, setStreaming] = useState<StreamingState | null>(null);
@@ -45,6 +64,13 @@ export function useWwcChat({ from, channelUuid, socketUrl, flowsOrigin, collectV
   // and ride along with the first message, the way the official widget does it.
   const pendingFields = useRef<Record<string, string>>({});
   const hasSent = useRef(false);
+  // The socket names the stored file "<urn>-<unix second>.<ext>". Two uploads
+  // in that same second overwrite one object, so a burst of photos becomes a
+  // single file in the supervisor. Attachments go out one at a time, and the
+  // next one waits until the previous upload is more than a second old.
+  const ackWaiter = useRef<((stored: boolean) => void) | null>(null);
+  const attachmentChain = useRef<Promise<unknown>>(Promise.resolve());
+  const lastStoredAt = useRef(0);
 
   // A new `from` is a new conversation (see resetChat in App): drop everything
   // the previous contact had on screen before the new socket registers.
@@ -57,6 +83,7 @@ export function useWwcChat({ from, channelUuid, socketUrl, flowsOrigin, collectV
     // A new contact starts with no fields written and no message sent.
     pendingFields.current = {};
     hasSent.current = false;
+    lastStoredAt.current = 0;
   }, [from]);
 
   const appendTurn = useCallback((msg: ChatMessage) => {
@@ -127,12 +154,15 @@ export function useWwcChat({ from, channelUuid, socketUrl, flowsOrigin, collectV
         }
 
         case 'ack':
-          setError(null);
+          ackWaiter.current?.(true);
+          ackWaiter.current = null;
           return;
 
         case 'error':
           setWaiting(false);
           setStreaming(null);
+          ackWaiter.current?.(false);
+          ackWaiter.current = null;
           setError(frame.error || 'O assistente teve um problema. Tente novamente em instantes.');
           return;
 
@@ -155,6 +185,10 @@ export function useWwcChat({ from, channelUuid, socketUrl, flowsOrigin, collectV
       onStatus: (next) => {
         setStatus(next);
         if (next === 'failed') setError('Não foi possível conectar ao assistente.');
+        if (next === 'failed' || next === 'reconnecting') {
+          ackWaiter.current?.(false);
+          ackWaiter.current = null;
+        }
       },
       onForbidden: (warning) => {
         setError(`Este site não está habilitado para o assistente (${warning}).`);
@@ -232,66 +266,120 @@ export function useWwcChat({ from, channelUuid, socketUrl, flowsOrigin, collectV
 
   /**
    * Sends a picked file or a voice recording. The blob goes up inline as a
-   * `data:` URI (the socket has no upload endpoint), and the bubble shows the
-   * local copy rather than waiting for the hosted URL to come back in the ack.
+   * `data:` URI (the socket has no upload endpoint). The bubble waits for the
+   * ack, which is the socket confirming the file was stored.
+   *
+   * Files of one pick share a chain. The socket stores each upload as
+   * `<urn>-<unix second>.<ext>`, so the next file waits until the previous
+   * ack is at least 1.2s old. Two uploads in the same second used to replace
+   * one object and the supervisor kept a single photo.
    */
   const sendAttachment = useCallback(
-    async (blob: Blob, name?: string, caption?: string, options?: { keepError?: boolean }) => {
-      const fail = (detail: string) => {
-        const text = attachmentFailure(name, detail);
-        setError((current) => (options?.keepError && current ? `${current} ${text}` : text));
-        return false;
-      };
-      if (!blob.size) return fail('O arquivo está vazio.');
-
-      const cleanCaption = caption?.trim().slice(0, 2000) || undefined;
-      let dataUri: string;
-      let kind = kindOfMime(blob.type);
-
-      if (blob.type.startsWith('image/')) {
-        const encoded = await encodeImage(blob);
-        if (!encoded) {
-          return fail('Não conseguimos ler essa imagem. Tente uma foto em JPG ou PNG.');
-        }
-        if (dataUriBytes(encoded) > MAX_ATTACHMENT_BYTES) {
-          return fail(`O arquivo passa de ${humanSize(MAX_ATTACHMENT_BYTES)}. Tente um menor.`);
-        }
-        dataUri = encoded;
-        kind = 'image';
-      } else {
-        if (blob.size > MAX_ATTACHMENT_BYTES) {
-          return fail(`O arquivo passa de ${humanSize(MAX_ATTACHMENT_BYTES)}. Tente um menor.`);
-        }
-        try {
-          dataUri = await readAsDataUri(blob);
-        } catch {
-          return fail('Não conseguimos ler o arquivo.');
-        }
-      }
-
-      const fields = takePendingFields();
-      const sent = clientRef.current?.sendMedia(kind, dataUri, cleanCaption, fields) ?? false;
-      if (!sent) {
-        if (fields) pendingFields.current = { ...fields, ...pendingFields.current };
-        return fail('Não foi possível enviar o arquivo.');
-      }
-      hasSent.current = true;
-
-      appendTurn({
-        id: nextId('user'),
-        direction: 'user',
-        time: Date.now(),
-        text: cleanCaption ?? '',
-        mediaUrl: kind === 'file' ? undefined : dataUri,
-        mediaKind: kind,
-        mediaName: name,
-      });
-      if (!options?.keepError) setError(null);
-      setWaiting(true);
-      return true;
+    (blob: Blob, name?: string, caption?: string, options?: { keepError?: boolean }) => {
+      const run = attachmentChain.current.then(() =>
+        deliverAttachment(blob, name, caption, options),
+      ) as Promise<boolean>;
+      attachmentChain.current = run.then(
+        () => undefined,
+        () => undefined,
+      );
+      return run;
     },
+    // deliverAttachment is recreated with this callback; listing it would loop.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [appendTurn, takePendingFields],
   );
+
+  async function deliverAttachment(
+    blob: Blob,
+    name?: string,
+    caption?: string,
+    options?: { keepError?: boolean },
+  ): Promise<boolean> {
+    const fail = (detail: string) => {
+      const text = attachmentFailure(name, detail);
+      setError((current) => (options?.keepError && current ? `${current} ${text}` : text));
+      return false;
+    };
+    if (!blob.size) return fail('O arquivo está vazio.');
+
+    const cleanCaption = caption?.trim().slice(0, 2000) || undefined;
+    let dataUri: string;
+    let kind = kindOfMime(blob.type);
+
+    if (blob.type.startsWith('image/')) {
+      const encoded = await encodeImage(blob);
+      if (!encoded) {
+        return fail('Não conseguimos ler essa imagem. Tente uma foto em JPG ou PNG.');
+      }
+      if (dataUriBytes(encoded) > MAX_ATTACHMENT_BYTES) {
+        return fail(`O arquivo passa de ${humanSize(MAX_ATTACHMENT_BYTES)}. Tente um menor.`);
+      }
+      dataUri = encoded;
+      kind = 'image';
+    } else {
+      if (blob.size > MAX_ATTACHMENT_BYTES) {
+        return fail(`O arquivo passa de ${humanSize(MAX_ATTACHMENT_BYTES)}. Tente um menor.`);
+      }
+      try {
+        dataUri = await readAsDataUri(blob);
+      } catch {
+        return fail('Não conseguimos ler o arquivo.');
+      }
+    }
+
+    // Measured from the previous ack, immediately before this frame goes out.
+    // Encoding time must not count: the socket stamps the object when it
+    // receives the frame, and two stamps in one second overwrite one file.
+    const sinceStored = Date.now() - lastStoredAt.current;
+    if (lastStoredAt.current && sinceStored < 1200) {
+      await new Promise((resolve) => window.setTimeout(resolve, 1200 - sinceStored));
+    }
+    if (!(await waitForOpenSocket(clientRef))) {
+      return fail('Não foi possível enviar o arquivo.');
+    }
+
+    let ackTimer = 0;
+    const stored = new Promise<boolean>((resolve) => {
+      ackTimer = window.setTimeout(() => {
+        ackWaiter.current = null;
+        resolve(false);
+      }, 20_000);
+      ackWaiter.current = (ok) => {
+        window.clearTimeout(ackTimer);
+        resolve(ok);
+      };
+    });
+
+    const fields = takePendingFields();
+    const sent = clientRef.current?.sendMedia(kind, dataUri, cleanCaption, fields) ?? false;
+    if (!sent) {
+      window.clearTimeout(ackTimer);
+      ackWaiter.current = null;
+      if (fields) pendingFields.current = { ...fields, ...pendingFields.current };
+      return fail('Não foi possível enviar o arquivo.');
+    }
+    hasSent.current = true;
+
+    if (!(await stored)) {
+      if (fields) pendingFields.current = { ...fields, ...pendingFields.current };
+      return fail('Não foi possível enviar o arquivo.');
+    }
+    lastStoredAt.current = Date.now();
+
+    appendTurn({
+      id: nextId('user'),
+      direction: 'user',
+      time: Date.now(),
+      text: cleanCaption ?? '',
+      mediaUrl: kind === 'file' ? undefined : dataUri,
+      mediaKind: kind,
+      mediaName: name,
+    });
+    if (!options?.keepError) setError(null);
+    setWaiting(true);
+    return true;
+  }
 
   return {
     messages,
