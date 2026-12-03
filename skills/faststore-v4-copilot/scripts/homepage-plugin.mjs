@@ -79,6 +79,11 @@ export function homepageDemoPlugin({ origin, badge }) {
           let html = await response.text();
           html = rewriteRootUrls(html, host);
           html = html.replace(/<meta[^>]+http-equiv=["']Content-Security-Policy["'][^>]*>/gi, '');
+          // The live store may already run this panel (installed from the
+          // package). Its WeniCopilot honours WebchatDemo.disabled; set it before
+          // the store's scripts so only the demo's panel mounts. Two panels on
+          // one origin share the contact id and knock each other's socket off.
+          html = html.replace(/<head[^>]*>/i, (tag) => `${tag}<script>window.WebchatDemo = { disabled: true };</script>`);
 
           const inject = `
 <div class="wx-demo-badge">${escapeHtml(badge)}</div>
