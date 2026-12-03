@@ -23,6 +23,10 @@
 //   -> {type:"set_custom_field", data:{key, value}}            (writes one contact field)
 //   -> {type:"message_with_fields", message:{…}, data:{…}}     (a message that carries fields)
 //   -> {type:"get_history", params:{limit, page}}               (paging further back only)
+//   -> {type:"get_pdp_starters", from, data:{account, linkText, …}}  (questions for a product page)
+//   <- {type:"starters", data:{questions:[…], status?}}        (empty questions = none generated yet)
+//   -> message.text frames may carry from_conversation_starter:true (the visitor clicked a starter)
+//   -> message frames may carry a top-level `context` (the product on screen, as text)
 
 const DEFAULT_SOCKET_URL = 'wss://websocket.weni.ai/ws';
 const DEFAULT_FLOWS_ORIGIN = 'https://flows.weni.ai';
@@ -61,6 +65,8 @@ export interface WireMessageBody {
   text?: string;
   /** Outgoing only: a `data:` URI the socket decodes, stores and turns into `media_url`. */
   media?: string;
+  /** Outgoing only: the text is a suggested question the visitor clicked. */
+  from_conversation_starter?: boolean;
   media_url?: string;
   caption?: string;
   quick_replies?: string[];
@@ -120,6 +126,20 @@ function isStreamDelta(frame: AgentSocketFrame): frame is AgentSocketFrame & { v
   return frame.type === undefined && typeof frame.v === 'string';
 }
 
+/**
+ * The product a page shows, as the Shopping Assistant reads it to suggest
+ * questions (`get_pdp_starters`). Same shape @weni/webchat-service sends.
+ */
+export interface PdpStartersData {
+  account: string;
+  linkText: string;
+  productPath?: string;
+  productName?: string;
+  description?: string;
+  brand?: string;
+  attributes?: Record<string, string>;
+}
+
 export interface WwcClientOptions {
   from: string;
   channelUuid: string;
@@ -139,6 +159,8 @@ export class WwcClient {
   private disposed = false;
   private registered = false;
   private reconnectTimer: number | undefined;
+  /** What the page is about (the product on screen), sent along with every message. */
+  private context = '';
 
   constructor(opts: WwcClientOptions) {
     this.opts = opts;
@@ -250,8 +272,20 @@ export class WwcClient {
    * existed: everything in `data` is written onto the contact along with the
    * message (pkg/websocket/helper.go).
    */
-  sendText(text: string, fields?: Record<string, string>): boolean {
-    return this.sendMessageFrame({ type: 'text', text }, fields);
+  sendText(text: string, fields?: Record<string, string>, fromConversationStarter = false): boolean {
+    return this.sendMessageFrame(
+      { type: 'text', text, ...(fromConversationStarter ? { from_conversation_starter: true } : {}) },
+      fields,
+    );
+  }
+
+  /**
+   * Asks the Shopping Assistant for questions about the product on screen.
+   * The answer is a `starters` frame; an `error` frame mentioning "starters"
+   * is a failed lookup, not a chat error.
+   */
+  requestStarters(data: PdpStartersData): boolean {
+    return this.send({ type: 'get_pdp_starters', from: this.opts.from, data });
   }
 
   sendQuickReply(text: string): boolean {
@@ -277,8 +311,19 @@ export class WwcClient {
     return this.send({
       type: hasFields ? 'message_with_fields' : 'message',
       message,
+      ...(this.context ? { context: this.context } : {}),
       ...(hasFields ? { data: fields } : {}),
     });
+  }
+
+  /**
+   * The page the visitor is on, in plain text. The Shopping Assistant reads it
+   * from each message's `context`, the way the official widget sends the
+   * product page, so "what colors does it come in?" is about this product.
+   * An empty string stops sending it.
+   */
+  setContext(context: string) {
+    this.context = context;
   }
 
   /**

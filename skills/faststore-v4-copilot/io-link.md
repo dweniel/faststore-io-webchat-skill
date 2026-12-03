@@ -185,6 +185,9 @@ No workspace, logado:
 - o thinking (`.krc-typing`) é o gesto da loja: pista na largura do balão,
   marca legível, traço que completa uma volta. Não é o loader do template;
 - o balão do thinking tem um tamanho só durante a espera;
+- página de produto: bolhas de sugestão quando a plataforma tem perguntas
+  para o produto, e a resposta sabe qual é o produto (ver "Página de produto"
+  em demo-nao-faststore.md);
 - com o minicart da loja aberto, o launcher não aparece por cima da gaveta;
 - o `master` (`https://{conta}.myvtex.com`) não carrega `webchat-panel`.
 

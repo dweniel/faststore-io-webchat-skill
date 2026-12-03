@@ -4,6 +4,7 @@ import { WwcClient, SocketStatus, AgentSocketFrame, isStreamDelta } from './wwcC
 import { toChatMessage, historyToThread, ChatMessage, expandFinalEnvelope, isFinalEnvelopeStream, mergeAgentTurn, unescapeEscapedUrlSlashes } from './mapMessage';
 import { MAX_ATTACHMENT_BYTES, dataUriBytes, encodeImage, humanSize, kindOfMime, readAsDataUri } from './attachments';
 import { startVtexFieldSync, VtexFieldKey } from './vtexFields';
+import { MAX_STARTERS, isProductPage, resolveStartersProduct } from './pdpStarters';
 
 export interface UseWwcChatOptions {
   from: string;
@@ -14,7 +15,12 @@ export interface UseWwcChatOptions {
   collectVtexFields?: boolean;
   /** VTEX account to report when the page doesn't expose one. */
   vtexAccount?: string;
+  /** Ask for suggested questions on product pages. */
+  pdpStarters?: boolean;
 }
+
+/** How often the page path is checked: a VTEX IO store navigates without a reload. */
+const ROUTE_POLL_MS = 1000;
 
 interface StreamingState {
   id: string;
@@ -52,7 +58,15 @@ function waitForOpenSocket(clientRef: { current: WwcClient | null }): Promise<bo
   });
 }
 
-export function useWwcChat({ from, channelUuid, socketUrl, flowsOrigin, collectVtexFields, vtexAccount }: UseWwcChatOptions) {
+export function useWwcChat({
+  from,
+  channelUuid,
+  socketUrl,
+  flowsOrigin,
+  collectVtexFields,
+  vtexAccount,
+  pdpStarters = true,
+}: UseWwcChatOptions) {
   const [thread, setThread] = useState<ChatMessage[]>([]);
   const [streaming, setStreaming] = useState<StreamingState | null>(null);
   const [waiting, setWaiting] = useState(false);
@@ -71,6 +85,10 @@ export function useWwcChat({ from, channelUuid, socketUrl, flowsOrigin, collectV
   const ackWaiter = useRef<((stored: boolean) => void) | null>(null);
   const attachmentChain = useRef<Promise<unknown>>(Promise.resolve());
   const lastStoredAt = useRef(0);
+  // Suggested questions for the product on screen. `startersFor` is the path the
+  // last request was for: an answer that lands after the visitor moved on is dropped.
+  const [starters, setStarters] = useState<string[]>([]);
+  const startersFor = useRef<string | null>(null);
 
   // A new `from` is a new conversation (see resetChat in App): drop everything
   // the previous contact had on screen before the new socket registers.
@@ -153,12 +171,29 @@ export function useWwcChat({ from, channelUuid, socketUrl, flowsOrigin, collectV
           return;
         }
 
+        case 'starters': {
+          if (startersFor.current !== window.location.pathname) return;
+          startersFor.current = null;
+          const questions = Array.isArray(frame.data?.questions) ? (frame.data?.questions as unknown[]) : [];
+          setStarters(
+            questions
+              .filter((question): question is string => typeof question === 'string' && question.trim() !== '')
+              .slice(0, MAX_STARTERS),
+          );
+          return;
+        }
+
         case 'ack':
           ackWaiter.current?.(true);
           ackWaiter.current = null;
           return;
 
         case 'error':
+          // A failed starters lookup only means no suggestions on this page.
+          if (/starter/i.test(frame.error ?? '')) {
+            startersFor.current = null;
+            return;
+          }
           setWaiting(false);
           setStreaming(null);
           ackWaiter.current?.(false);
@@ -204,6 +239,43 @@ export function useWwcChat({ from, channelUuid, socketUrl, flowsOrigin, collectV
     };
   }, [from, channelUuid, socketUrl, flowsOrigin, handleFrame]);
 
+  // Suggestions and the product context follow the page: ask once the socket is
+  // ready, again on every product page the visitor opens, and clear both off
+  // any other page.
+  useEffect(() => {
+    if (!pdpStarters || status !== 'ready') return;
+    let asked: string | null = null;
+    let cancelled = false;
+
+    const check = () => {
+      const path = window.location.pathname;
+      if (path === asked) return;
+      asked = path;
+      setStarters([]);
+      startersFor.current = null;
+      // Off a product page, messages stop talking about the last product.
+      clientRef.current?.setContext('');
+      if (!isProductPage(path)) return;
+      void resolveStartersProduct(vtexAccount).then((product) => {
+        if (cancelled || !product || window.location.pathname !== path) return;
+        clientRef.current?.setContext(product.context);
+        startersFor.current = path;
+        if (!clientRef.current?.requestStarters(product.request)) startersFor.current = null;
+      });
+    };
+
+    check();
+    const timer = window.setInterval(check, ROUTE_POLL_MS);
+    window.addEventListener('popstate', check);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener('popstate', check);
+    };
+  }, [pdpStarters, status, vtexAccount]);
+
+  const dismissStarters = useCallback(() => setStarters([]), []);
+
   const messages = useMemo(() => {
     if (!streaming || isFinalEnvelopeStream(streaming.text)) return thread;
     return [...thread, { id: streaming.id, direction: 'agent' as const, time: Date.now(), text: streaming.text }];
@@ -245,12 +317,12 @@ export function useWwcChat({ from, channelUuid, socketUrl, flowsOrigin, collectV
   }, [collectVtexFields, setContactField, from, vtexAccount]);
 
   const sendMessage = useCallback(
-    (text: string) => {
+    (text: string, options?: { fromConversationStarter?: boolean }) => {
       const clean = text.trim().slice(0, 2000);
       if (!clean) return false;
       appendTurn({ id: nextId('user'), direction: 'user', time: Date.now(), text: clean });
       const fields = takePendingFields();
-      const sent = clientRef.current?.sendText(clean, fields) ?? false;
+      const sent = clientRef.current?.sendText(clean, fields, Boolean(options?.fromConversationStarter)) ?? false;
       if (sent) hasSent.current = true;
       else if (fields) pendingFields.current = { ...fields, ...pendingFields.current };
       if (sent) {
@@ -390,5 +462,7 @@ export function useWwcChat({ from, channelUuid, socketUrl, flowsOrigin, collectV
     sendMessage,
     sendAttachment,
     setError,
+    starters,
+    dismissStarters,
   };
 }

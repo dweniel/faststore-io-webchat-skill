@@ -101,6 +101,46 @@ não envia CORS. Troque o `fetch` de `src/webchat/product.ts` para
 para `/eletro/api/product-link`, que a demo não tem. Em produção, `api/product-link.js` chama a mesma função.
 Não aponte o `fetch` do browser para o domínio da loja.
 
+## Página de produto: sugestões e contexto
+
+O painel faz na página de produto (`/<slug>/p`, também sob `rootPath`) o que o
+widget da Shopping Assistant faz, pelo mesmo socket. Está em `pdpStarters.ts`
+e no `useWwcChat`; vem ligado (`pdpStarters: false` no `config.ts` desliga).
+
+- **Sugestões:** com o socket pronto, manda
+  `{type:"get_pdp_starters", from, data:{account, linkText, productPath,
+  productName, description, brand, attributes}}` e mostra até 3 perguntas
+  do frame `starters` (`data.questions`) acima do launcher, alinhadas à caixa
+  real do botão. Clicar abre o painel e envia a pergunta com
+  `from_conversation_starter: true`. `questions: []` com `status: "empty"`
+  é normal: a plataforma ainda não gerou perguntas para aquele produto, e
+  nada aparece. Erro com "starters" no texto não vira erro de chat.
+- **Contexto:** toda mensagem enviada naquela página leva `context` com o
+  produto, no mesmo formato do widget (`Product`, `Brand`, `Product ID`,
+  `SKU ID`, `Description`, `Attributes`, `Selected SKU`). Sem ele, "qual a
+  cor?" volta como "de qual produto?". Fora da página de produto o contexto
+  é limpo.
+- **Produto:** Intelligent Search
+  (`/api/io/_v/api/intelligent-search/product_search/<slug>`), depois o
+  catálogo (`/api/catalog_system/pub/products/search/<slug>/p`), ambos por
+  `storeApi()`. O SKU é o `?skuId=`, depois o `ld+json` da página, depois o
+  primeiro item.
+- **API pública:** `window.WeniCopilot.open()`, `close()`, `toggle()` e
+  `send(texto)`. É assim que um campo da própria loja ("Perguntas sobre o
+  produto?") manda a pergunta para o painel, em vez de `window.WebChat`:
+
+  ```js
+  if (window.WeniCopilot) window.WeniCopilot.send(pergunta);
+  ```
+
+Na demo da Vercel a cópia é só a home, então nada disso aparece; o código
+vai junto para o pacote da loja.
+
+Para testar numa loja no ar, mantenha um `from` próprio: o painel guarda o
+contato em `sessionStorage` (`krc_assistant_from_<canal>`). Um segundo painel
+na mesma aba reaproveita esse contato, os dois sockets se derrubam e a
+resposta nunca chega.
+
 ## Marca, antes do primeiro `npm run dev`
 
 O vendor chega com a cara da Kärcher: amarelo `#ffd200`, teal `#146570`, fonte
@@ -217,6 +257,9 @@ string renderizada, cor e UUID não.
   e um ciclo que fecha. Não é a linha do template, nem três pontos, nem um
   aspirador;
 - o balão do thinking mantém um tamanho só durante a espera (script acima);
+- no pacote da loja, numa página de produto com perguntas geradas: até 3
+  bolhas acima do launcher; clicar abre o painel e a resposta fala do produto
+  da página (o `context` foi junto);
 - abrir o minicart da loja: o launcher some enquanto a gaveta está aberta.
   Muitas lojas usam um fork do minicart (`superangeloni-minicart-0-x-opened`,
   `divvino-minicart-2-x-opened`); o `watchHostCart` reconhece qualquer
