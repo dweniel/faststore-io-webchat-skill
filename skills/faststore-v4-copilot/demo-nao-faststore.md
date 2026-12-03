@@ -217,6 +217,11 @@ string renderizada, cor e UUID não.
   e um ciclo que fecha. Não é a linha do template, nem três pontos, nem um
   aspirador;
 - o balão do thinking mantém um tamanho só durante a espera (script acima);
+- abrir o minicart da loja: o launcher some enquanto a gaveta está aberta.
+  Muitas lojas usam um fork do minicart (`superangeloni-minicart-0-x-opened`,
+  `divvino-minicart-2-x-opened`); o `watchHostCart` reconhece qualquer
+  `*-minicart-N-x-opened`. Se o launcher ficar por cima do total, a gaveta da
+  loja usa outro nome: ajustar `MINICART_OPENED` em `cart.ts`;
 - um link da home abre o site original em outra aba e esta aba continua na home;
 - abaixo de 520 px o painel ocupa a largura. Confirmar os dois largos se a mudança mexeu no breakpoint.
 

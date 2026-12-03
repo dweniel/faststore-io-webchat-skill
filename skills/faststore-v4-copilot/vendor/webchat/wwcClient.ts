@@ -296,8 +296,9 @@ export class WwcClient {
   }
 
   private send(payload: unknown): boolean {
-    if (!this.isOpen()) return false;
-    this.ws.send(JSON.stringify(payload));
+    const ws = this.ws;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(payload));
     return true;
   }
 

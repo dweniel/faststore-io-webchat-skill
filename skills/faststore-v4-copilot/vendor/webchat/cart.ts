@@ -250,7 +250,20 @@ export function openHostCart(): void {
   window.location.href = storeApi('/checkout/#/cart');
 }
 
-const MINICART_OPENED = '.vtex-minicart-2-x-opened';
+/**
+ * The drawer's "opened" class, from any build of the minicart. Stores often run
+ * their own fork of vtex.minicart, whose CSS handles carry the vendor and major:
+ * `vtex-minicart-2-x-opened`, `superangeloni-minicart-0-x-opened`,
+ * `divvino-minicart-2-x-opened`. Matching only the VTEX one left the launcher on
+ * top of a forked drawer's totals.
+ */
+const MINICART_OPENED = /(^|\s)[\w-]*minicart-\d+-x-opened(\s|$)/;
+
+function hostCartIsOpen(): boolean {
+  return Array.from(document.querySelectorAll('[class*="minicart-"][class*="-x-opened"]')).some((el) =>
+    MINICART_OPENED.test(el.getAttribute('class') || ''),
+  );
+}
 
 /**
  * Reports whether the store's cart drawer is open, however it was opened.
@@ -265,7 +278,7 @@ export function watchHostCart(onChange: (open: boolean) => void): () => void {
   let last: boolean | null = null;
   const report = () => {
     frame = 0;
-    const open = Boolean(document.querySelector(MINICART_OPENED));
+    const open = hostCartIsOpen();
     if (open !== last) {
       last = open;
       onChange(open);
