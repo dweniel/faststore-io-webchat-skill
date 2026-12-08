@@ -148,9 +148,14 @@ export function expandFinalEnvelope(idBase: string, raw: string): ChatMessage[] 
   if ((data as { is_final_output?: boolean }).is_final_output !== true || !Array.isArray(sent)) return null;
   return sent
     .map((item, index) => {
-      const row = item as { text?: string; catalog_message?: WireMessageBody['catalog_message'] };
+      const row = item as {
+        text?: string;
+        quick_replies?: string[];
+        catalog_message?: WireMessageBody['catalog_message'];
+      };
       return toChatMessage(`${idBase}_${index}`, 'agent', {
         text: row.text ? unescapeEscapedUrlSlashes(row.text) : row.text,
+        quick_replies: Array.isArray(row.quick_replies) ? row.quick_replies : undefined,
         catalog_message: row.catalog_message,
       });
     })
@@ -177,15 +182,42 @@ function sameProducts(a?: ChatProduct[], b?: ChatProduct[]): boolean {
 }
 
 /** Drops an envelope turn the broadcast already painted. */
-export function mergeAgentTurn(thread: ChatMessage[], incoming: ChatMessage): ChatMessage[] {
+export function mergeAgentTurn(full: ChatMessage[], incoming: ChatMessage): ChatMessage[] {
+  // The same sentence can legitimately come up again later in the chat (the
+  // agent asks the same question twice), so duplicates only count within the
+  // current agent turn: after the visitor's last message.
+  let turnStart = 0;
+  for (let i = full.length - 1; i >= 0; i--) {
+    if (full[i].direction === 'user') {
+      turnStart = i + 1;
+      break;
+    }
+  }
+  let thread = full;
+  const inTurn = (message: ChatMessage, index: number) => index >= turnStart && message.direction === 'agent';
+
   const text = incoming.text.trim();
-  const textAlready = Boolean(text) && thread.some((message) => message.direction === 'agent' && message.text.trim() === text);
+  const textAlready = Boolean(text) && thread.some((message, index) => inTurn(message, index) && message.text.trim() === text);
   const productsAlready =
     Boolean(incoming.products?.length) &&
-    thread.some((message) => message.direction === 'agent' && sameProducts(message.products, incoming.products));
+    thread.some((message, index) => inTurn(message, index) && sameProducts(message.products, incoming.products));
+
+  // The final envelope and the broadcast frame can land in either order. Whoever
+  // arrives second may carry the quick replies the first one lacked.
+  if (textAlready && incoming.quickReplies?.length) {
+    for (let i = thread.length - 1; i >= turnStart; i--) {
+      const message = thread[i];
+      if (inTurn(message, i) && message.text.trim() === text && !message.quickReplies?.length) {
+        thread = thread.slice();
+        thread[i] = { ...message, quickReplies: incoming.quickReplies };
+        break;
+      }
+    }
+  }
+
   if (textAlready && (!incoming.products?.length || productsAlready)) {
     if (!incoming.cta) return thread;
-    const index = thread.findIndex((message) => message.direction === 'agent' && message.text.trim() === text && !message.cta);
+    const index = thread.findIndex((message, i) => inTurn(message, i) && message.text.trim() === text && !message.cta);
     if (index < 0) return thread;
     const next = thread.slice();
     next[index] = { ...next[index], cta: incoming.cta };
@@ -193,7 +225,9 @@ export function mergeAgentTurn(thread: ChatMessage[], incoming: ChatMessage): Ch
   }
   if (!text && productsAlready) return thread;
   if (textAlready && incoming.products?.length) {
-    const index = thread.findIndex((message) => message.direction === 'agent' && message.text.trim() === text && !message.products?.length);
+    const index = thread.findIndex(
+      (message, i) => inTurn(message, i) && message.text.trim() === text && !message.products?.length,
+    );
     if (index >= 0) {
       const next = thread.slice();
       next[index] = { ...next[index], products: incoming.products, productsHeader: incoming.productsHeader ?? next[index].productsHeader };
