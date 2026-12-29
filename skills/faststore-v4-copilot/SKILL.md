@@ -8,6 +8,8 @@ description: >-
   ou weni-ai/webchat-faststore, ou quando pedir uma demo da home ou um
   vtex link do painel. Não use para customCss do WWC, para o pixel
   vtex.agentic-cx, nem para a vitrine inteligente. Não publique no master.
+metadata:
+  version: "1.0.13"
 ---
 
 # FastStore v4 — copiloto
@@ -22,6 +24,31 @@ Contratos de arquivo: [wiring.md](wiring.md). Marca da loja: [branding.md](brand
 da loja ([branding.md](branding.md)) e passar no portão daquele arquivo
 **antes** do primeiro `yarn dev` e antes de qualquer push. O usuário nunca deve
 ver o template cru, nem localmente.
+
+## Conferir a versão da skill
+
+**Obrigatório, antes de usar a skill em qualquer projeto:** verificar se ela
+está na versão mais atual, comparando a cópia instalada com o repositório
+dela. Só leitura.
+
+1. Rodar [scripts/check-version.sh](scripts/check-version.sh), a partir da
+   pasta deste arquivo. Serve em qualquer ferramenta (Claude Code, Cursor ou
+   outra) e em qualquer instalação (clone git, plugin ou pasta copiada):
+
+   ```bash
+   bash scripts/check-version.sh
+   ```
+
+2. Código de saída `0`: está em dia, seguir.
+3. Código `10`: há versão mais nova. Avisar o usuário com a versão instalada e
+   a disponível, e perguntar se ele quer atualizar antes de seguir. **Não
+   instalar, não dar `git pull` e não atualizar sozinho.**
+4. Código `2`: não deu para conferir (sem rede, sem acesso ou cópia editada).
+   Dizer isso e qual versão está instalada. Não afirmar que é a mais atual.
+5. Se o script não puder rodar, comparar à mão o commit ou o `version` do
+   `.claude-plugin/plugin.json` (ou do cabeçalho deste arquivo) com o do repositório
+   `https://github.com/dweniel/faststore-io-webchat-skill`. O número sozinho
+   não basta: já entrou correção sem mudar o `version`.
 
 ## Escolher o caminho
 

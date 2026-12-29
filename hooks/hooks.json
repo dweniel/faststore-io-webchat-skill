@@ -6,7 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/self-update.sh\""
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/skills/faststore-v4-copilot/scripts/check-version.sh\" --hook",
+            "timeout": 30
           }
         ]
       }
